@@ -129,30 +129,36 @@ restart_services() {
 # 地図アプリが実際に応答するかを確認する(プロセスが起動していても、
 # 中身が壊れていて応答しないケースを検知するため)
 health_check() {
-  local tries=15 user decoder kiosk started kiosk_enabled
+  local deadline=$((SECONDS + 90)) user decoder kiosk started kiosk_enabled
+  local -a pending
   user="$(whoami)"
   decoder="qzss-decoder@${user}.service"
   kiosk="qzss-kiosk@${user}.service"
   started="$(systemctl show "$decoder" -p ActiveEnterTimestamp --value 2>/dev/null || true)"
   kiosk_enabled=0
   if systemctl is-enabled --quiet "$kiosk"; then kiosk_enabled=1; fi
-  for i in $(seq 1 "$tries"); do
-    if curl --max-time 5 -fs "http://localhost:${HTTP_PORT}/" > /dev/null 2>&1 \
-      && curl --max-time 5 -fs "http://localhost:${HTTP_PORT}/main.js" > /dev/null 2>&1 \
-      && systemctl is-active --quiet "$decoder" \
-      && { [ "$kiosk_enabled" -eq 0 ] || {
-        systemctl is-active --quiet "$kiosk" \
-          && { [ "${REQUIRE_KIOSK_WINDOW:-0}" -eq 0 ] ||
-            [[ "$(DISPLAY=:0 xdotool getactivewindow getwindowname 2>/dev/null)" == QZSS* ]]; }
-      }; } \
-      && { [ "${REQUIRE_FRESH_RECEPTION:-0}" -eq 0 ] || {
-        [ -n "$started" ] && journalctl -u "$decoder" --since "$started" --no-pager -o cat 2>/dev/null \
-          | grep -E '^\$QZQSM,' > /dev/null
-      }; }; then
-      return 0
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    pending=()
+    curl --max-time 5 -fs "http://localhost:${HTTP_PORT}/" > /dev/null 2>&1 || pending+=("地図HTTP /")
+    curl --max-time 5 -fs "http://localhost:${HTTP_PORT}/main.js" > /dev/null 2>&1 || pending+=("地図HTTP /main.js")
+    systemctl is-active --quiet "$decoder" || pending+=("デコーダーの稼働")
+    if [ "$kiosk_enabled" -eq 1 ]; then
+      if ! systemctl is-active --quiet "$kiosk"; then
+        pending+=("キオスクの稼働")
+      elif [ "${REQUIRE_KIOSK_WINDOW:-0}" -eq 1 ] &&
+          [[ "$(DISPLAY=:0 xdotool getactivewindow getwindowname 2>/dev/null)" != QZSS* ]]; then
+        pending+=("キオスクのQZSS画面")
+      fi
     fi
+    if [ "${REQUIRE_FRESH_RECEPTION:-0}" -eq 1 ] &&
+        ! { [ -n "$started" ] && journalctl -u "$decoder" --since "$started" --no-pager -o cat 2>/dev/null \
+          | grep -E '^\$QZQSM,' > /dev/null; }; then
+      pending+=("再起動後の衛星電文")
+    fi
+    [ "${#pending[@]}" -eq 0 ] && return 0
     sleep 2
   done
+  log "❌ 起動確認でタイムアウトしました．未確認項目: ${pending[*]}"
   return 1
 }
 
@@ -355,8 +361,8 @@ if [ "$update_failed" -eq 0 ] && health_check; then
   exit 0
 fi
 
-log "❌ 更新後に地図アプリが応答しません。ロールバックします"
-notify_discord "更新後に地図アプリが応答しなくなったため、直前のコミットへロールバックを試みます。"
+log "❌ 更新後の適用または起動確認に失敗しました．ロールバックします"
+notify_discord "更新後の適用または起動確認に失敗したため，直前のコミットへロールバックを試みます．詳細は update_state/update_check.log を確認してください．"
 # 今回実際に更新したリポジトリだけをロールバック対象にする
 rollback_failed=0
 if [ "$map_updated" -eq 1 ]; then rollback_repo "$MAP_DIR" || rollback_failed=1; fi

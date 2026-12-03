@@ -23,7 +23,19 @@ CRASH_COUNT_FILE="$STATE_DIR/kiosk_crash_dump_count"
 CRASH_REPORTS_DIR="$HOME/.config/chromium/Crash Reports/pending"
 mkdir -p "$STATE_DIR"
 
+# OTAと他のキオスク再起動処理が終わるまで，起動途中の画面に触れない．
+exec 9>"$STATE_DIR/update.lock" || exit 1
+flock -n 9 || exit 0
+
 export DISPLAY=:0
+
+STARTUP_GRACE_SEC=30
+kiosk_started_at="$(systemctl show -p ActiveEnterTimestamp --value "qzss-kiosk@$(whoami).service" 2>/dev/null)"
+kiosk_started_epoch="$(date -d "$kiosk_started_at" +%s 2>/dev/null || echo 0)"
+now_epoch="$(date +%s)"
+if [ "$kiosk_started_epoch" -gt 0 ] && [ $((now_epoch - kiosk_started_epoch)) -lt "$STARTUP_GRACE_SEC" ]; then
+  exit 0
+fi
 
 title="$(xdotool getactivewindow getwindowname 2>/dev/null)"
 
@@ -67,11 +79,7 @@ fi
 # rendererプロセスの有無を直接確認し、無ければ再起動する。サービス起動
 # 直後はrendererがまだ生成される前の一瞬0件になり得るため、起動から
 # 一定時間(STARTUP_GRACE_SEC)経過したときだけ対象にする
-STARTUP_GRACE_SEC=30
-kiosk_started_at="$(systemctl show -p ActiveEnterTimestamp --value "qzss-kiosk@$(whoami).service" 2>/dev/null)"
-kiosk_started_epoch="$(date -d "$kiosk_started_at" +%s 2>/dev/null || echo 0)"
-now_epoch="$(date +%s)"
-if [ "$kiosk_started_epoch" -gt 0 ] && [ $((now_epoch - kiosk_started_epoch)) -ge "$STARTUP_GRACE_SEC" ]; then
+if [ "$kiosk_started_epoch" -gt 0 ]; then
   renderer_count="$(pgrep -f -- '--type=renderer' | wc -l | tr -d ' ')"
   if [ "$renderer_count" -eq 0 ]; then
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] 🚨 描画プロセス(renderer)が存在しません。タイトル・クラッシュダンプ件数のどちらも変化しないタイプのクラッシュとみなし、Chromiumを再起動します" \

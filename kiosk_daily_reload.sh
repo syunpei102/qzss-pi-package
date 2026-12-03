@@ -20,6 +20,9 @@ CRASH_COUNT_FILE="$STATE_DIR/kiosk_crash_dump_count"
 CRASH_REPORTS_DIR="$HOME/.config/chromium/Crash Reports"
 mkdir -p "$STATE_DIR"
 
+exec 9>"$STATE_DIR/update.lock" || exit 1
+flock -n 9 || exit 0
+
 # クラッシュダンプ(pending配下、レンダラークラッシュのたびkiosk_watchdog.sh
 # が検知に使う診断用ファイル)は自動で消えず溜まり続ける一方で、実機では
 # 816件・133MB(数ヶ月分)まで蓄積していたのを確認した。直近の傾向を見る
