@@ -72,10 +72,33 @@ journalctl() { echo '$QZQSM,56,frame'; }
 xdotool() { echo 'about:blank'; }
 sleep() { SECONDS=$((SECONDS + 30)); }
 log() { echo "$*"; }
+sudo() { echo "sudo $*"; }
 health_check
 """], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 1)
         self.assertIn("未確認項目: キオスクのQZSS画面", result.stdout)
+        self.assertEqual(result.stdout.count("sudo systemctl restart"), 1)
+
+    def test_health_check_recovers_after_one_kiosk_restart(self):
+        script = (ROOT / "update_check.sh").read_text()
+        start = script.index("health_check() {")
+        end = script.index("\ninstall_node_dependencies()", start)
+        result = subprocess.run(["bash", "-c", script[start:end] + """
+HTTP_PORT=8080
+REQUIRE_KIOSK_WINDOW=1
+REQUIRE_FRESH_RECEPTION=0
+title=about:blank
+marker=$(mktemp -u)
+curl() { return 0; }
+systemctl() { echo 'now'; return 0; }
+xdotool() { if [ -e "$marker" ]; then echo 'QZSS map'; else echo 'about:blank'; fi; }
+sleep() { SECONDS=$((SECONDS + 30)); }
+log() { echo "$*"; }
+sudo() { touch "$marker"; }
+health_check; result=$?; rm -f "$marker"; exit $result
+"""], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("キオスクを再起動します", result.stdout)
 
 
 if __name__ == '__main__':

@@ -130,6 +130,7 @@ restart_services() {
 # 中身が壊れていて応答しないケースを検知するため)
 health_check() {
   local deadline=$((SECONDS + 90)) user decoder kiosk started kiosk_enabled
+  local retry_at=$((SECONDS + 45)) kiosk_retried=0 title
   local -a pending
   user="$(whoami)"
   decoder="qzss-decoder@${user}.service"
@@ -156,9 +157,20 @@ health_check() {
       pending+=("再起動後の衛星電文")
     fi
     [ "${#pending[@]}" -eq 0 ] && return 0
+    # Chromiumは起動中の内部クラッシュ等で，地図を読み込めないまま残ることがある．
+    # 画面だけが未確認なら1回だけ開き直し，確認し直す．
+    if [ "$kiosk_retried" -eq 0 ] && [ "$SECONDS" -ge "$retry_at" ] &&
+        [ "${pending[*]}" = "キオスクのQZSS画面" ]; then
+      title="$(DISPLAY=:0 xdotool getactivewindow getwindowname 2>/dev/null)"
+      log "🔁 地図画面を確認できないためキオスクを再起動します(画面タイトル: ${title:-取得不可})"
+      sudo systemctl restart "qzss-kiosk@$(whoami)" || log "⚠️ キオスクの再起動に失敗しました"
+      kiosk_retried=1
+      deadline=$((SECONDS + 90))
+    fi
     sleep 2
   done
-  log "❌ 起動確認でタイムアウトしました．未確認項目: ${pending[*]}"
+  title="$(DISPLAY=:0 xdotool getactivewindow getwindowname 2>/dev/null)"
+  log "❌ 起動確認でタイムアウトしました．未確認項目: ${pending[*]} (画面タイトル: ${title:-取得不可})"
   return 1
 }
 
