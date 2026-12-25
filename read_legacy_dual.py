@@ -41,6 +41,8 @@ from functools import reduce
 import azarashi
 import serial
 
+import reception_live
+
 # 地震・津波・南海トラフ・火山・降灰・気象警報・洪水を送信する。
 # 海上警報(14)・北西太平洋津波(6)は地図描画できる地域データが無いため対象外。
 # 台風(12)は消滅時に取消(取り下げ)信号が無く、表示が消えないまま残り続ける
@@ -492,6 +494,7 @@ class Sender:
         self.token = token
         self.conn = None
         self.last_status = None  # 直近のHTTPステータス(接続失敗ならNone)
+        self.last_body = b""
 
     def _connect(self):
         cls = http.client.HTTPSConnection if self.scheme == "https" else http.client.HTTPConnection
@@ -513,7 +516,7 @@ class Sender:
                     self._connect()
                 self.conn.request("POST", self.path, body=data, headers=headers)
                 resp = self.conn.getresponse()
-                resp.read()
+                self.last_body = resp.read()
                 self.last_status = resp.status
                 if 200 <= resp.status < 300:
                     return True
@@ -630,8 +633,9 @@ def route_report(params, category_key, is_test_data=False, t0=None, t1=None):
             }
         enqueue_send(params, retryable=True, priority=report_priority(category_key))
         print("🛰️ 地図へ送信キューに追加:", params.get("type"))
-    else:
-        print("(対象外カテゴリのため送信スキップ)")
+        return True
+    print("(対象外カテゴリのため送信スキップ)")
+    return False
 
 
 def send_heartbeat_loop():
@@ -908,10 +912,30 @@ def ubx2qzqsm(line):
             return sentence + format(nmea_checksum(sentence), '02X')
 
 
+live_reporter = None  # 起動時に設定する(管理サイトの「受信の遅れ」用)
+
+
 def handle_ubx_frame(frame, t0_decode_start):
+    received_ms = round(time.time() * 1000)
+    outcome = process_ubx_frame(frame, t0_decode_start)  # 警報の送信を先に済ませる
+    info = reception_live.frame_info(frame) if live_reporter else None
+    if info:
+        live_reporter.note(received_ms, info, *(outcome or ()))
+
+
+def report_label(params, key):
+    if key == "jalert":
+        return "Jアラート"
+    if key == "lalert":
+        return "Lアラート"
+    return params.get("disaster_category") or params.get("dcx_message_type") or params.get("type")
+
+
+def process_ubx_frame(frame, t0_decode_start):
+    """災危通報なら送信し，(扱い, 内容)を返す．それ以外のフレームはNone．"""
     sentence = ubx2qzqsm(frame)
     if sentence is None:
-        return
+        return None
     print(sentence)
     params, key = decode_full(sentence)
     t1_decoded = time.monotonic()  # 同一機器内の経過時間
@@ -924,13 +948,15 @@ def handle_ubx_frame(frame, t0_decode_start):
     # 対象かを判定するために避けられないが、それ以降は一切行わない。
     if not is_in_scope(params):
         print("(拠点の対象地域外のため処理をスキップ)")
-        return
+        return "scope", report_label(params, key)
     # raw(プリアンブル・CRC・衛星IDを含まない本体)で重複判定する。
     # sentence はプリアンブルが送信ごとに巡回して毎回変わるため使えない。
     if is_recent_duplicate(params, sentence):
         print("(期限内の同一内容のため送信スキップ)")
-    else:
-        route_report(params, key, t0=t0_decode_start, t1=t1_decoded)
+        return ("error" if params.get("type") == "DecodeError" else "dup"), report_label(params, key)
+    sent = route_report(params, key, t0=t0_decode_start, t1=t1_decoded)
+    result = "error" if params.get("type") == "DecodeError" else "sent" if sent else "skip"
+    return result, report_label(params, key)
 
 
 def handle_nmea_line(line, print_all):
@@ -966,6 +992,9 @@ if __name__ == '__main__':
     if LOCAL_URL:
         threading.Thread(target=_local_sender_worker_loop, daemon=True).start()
     threading.Thread(target=send_heartbeat_loop, daemon=True).start()
+    if os.environ.get("QZSS_RECEPTION_LIVE", "1").strip() != "0":
+        live_reporter = reception_live.LiveReporter(Sender(f"{_cloud_base_url()}/reception-live", TOKEN))
+        threading.Thread(target=live_reporter.run, daemon=True).start()
     threading.Thread(target=send_test_signal_loop, daemon=True).start()
     threading.Thread(target=region_config_refresh_loop, daemon=True).start()
     threading.Thread(target=local_config_sync_loop, daemon=True).start()

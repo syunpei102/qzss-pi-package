@@ -13,7 +13,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
-      - run: python -m py_compile read_legacy_dual.py reception_watch.py command_inbox.py status_payload.py
+      - run: python -m py_compile read_legacy_dual.py reception_watch.py command_inbox.py status_payload.py reception_live.py
       - run: for f in *.sh; do bash -n "$f"; done
       - run: python test_is_in_scope.py
       - run: python test_reception_watch.py
